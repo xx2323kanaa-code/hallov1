@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>HALLO v1.0-voice-tuned</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+<style>
+body { margin:0; background:#000; color:#fff; font-family:system-ui; }
+#container { position:relative; width:100vw; height:100vh; overflow:hidden; }
+
+/* ===== TITLE ===== */
+#titleBar {
+  position:absolute; top:0; left:0; right:0; z-index:60;
+  background:rgba(0,0,0,0.6); padding:6px; text-align:center;
+}
+#titleBar .title { font-weight:700; }
+#titleBar .subtitle { font-size:12px; opacity:.8; }
+
+/* ===== CAMERA ===== */
+video, canvas {
+  position:absolute; top:50%; left:50%;
+  transform:translate(-50%,-50%) scale(.75);
+  width:100%; height:100%; object-fit:cover;
+}
+
+/* ===== MENU ===== */
+#menuWrapper { position:absolute; top:70px; right:10px; z-index:80; }
+#menuToggle { background:#444; color:#fff; border:none; border-radius:8px; padding:8px 12px; }
+#menuPanel {
+  position:absolute; right:0; margin-top:8px;
+  width:260px; background:#333; border:1px solid #555;
+  border-radius:10px; padding:10px;
+}
+.hidden { display:none; }
+.menu-section { margin-bottom:10px; }
+.menu-section h3 { margin:0 0 4px 0; font-size:13px; }
+select, button.menuBtn {
+  width:100%; padding:8px; border-radius:8px;
+  border:1px solid rgba(255,255,255,.2);
+  background:rgba(255,255,255,.1); color:#fff;
+}
+
+/* ===== COURSE ===== */
+#coursePanel {
+  position:absolute; left:0; right:0; bottom:0; z-index:70;
+  background:rgba(0,0,0,.7); border-top:1px solid rgba(255,255,255,.2);
+  padding:10px;
+}
+#courseTitle { font-weight:700; margin-bottom:6px; }
+#courseText { font-size:14px; line-height:1.4; }
+.checkbox { margin-top:6px; }
+#controlButtons button {
+  margin-right:6px; padding:8px 14px;
+  font-size:16px; border-radius:8px; border:none;
+  background:#666; color:#fff;
+}
+
+/* ===== DEBUG HUD ===== */
+#debugHud {
+  position:absolute; top:70px; left:10px; right:10px;
+  max-height:65vh; overflow:auto; z-index:100;
+  background:rgba(0,0,0,.9);
+  border:1px solid rgba(255,255,255,.3);
+  border-radius:10px; padding:10px;
+  font-family:monospace; font-size:12px;
+}
+#debugHudHeader { display:flex; justify-content:space-between; margin-bottom:6px; }
+pre { white-space:pre-wrap; }
+</style>
+</head>
+
+<body>
+<div id="container">
+
+<div id="titleBar">
+  <div class="title">HALLO v1.0-voice-tuned</div>
+  <div class="subtitle">Myoelectric prosthesis training for body-image and slow muscle control</div>
+</div>
+
+<video id="video" autoplay muted playsinline></video>
+<canvas id="overlay"></canvas>
+
+<div id="menuWrapper">
+  <button id="menuToggle">☰</button>
+  <div id="menuPanel" class="hidden">
+    <div class="menu-section">
+      <h3>Camera</h3>
+      <select id="cameraFacing">
+        <option value="environment">Back</option>
+        <option value="user">Front</option>
+      </select>
+    </div>
+    <div class="menu-section">
+      <h3>Amputation side (yellow)</h3>
+      <select id="ampSide">
+        <option value="right">Right</option>
+        <option value="left">Left</option>
+      </select>
+    </div>
+    <div class="menu-section">
+      <h3>Course</h3>
+      <button class="menuBtn" id="btnBeginner">Beginner</button>
+      <button class="menuBtn" id="btnIntermediate" style="margin-top:6px;">Intermediate</button>
+    </div>
+    <div class="menu-section">
+      <h3>Debug</h3>
+      <button class="menuBtn" id="btnDebug">Toggle DEBUG HUD</button>
+    </div>
+  </div>
+</div>
+
+<div id="coursePanel" class="hidden">
+  <div id="courseTitle"></div>
+  <div id="courseText"></div>
+  <div id="controlButtons"></div>
+</div>
+
+<div id="debugHud" class="hidden">
+  <div id="debugHudHeader">
+    <strong>HALLO DEBUG HUD</strong>
+    <div>
+      <button onclick="copyHud()">Copy</button>
+      <button onclick="debugHud.classList.add('hidden')">Close</button>
+    </div>
+  </div>
+  <pre id="debugText"></pre>
+</div>
+
+</div>
+
+<script>
+/* ===== STATE ===== */
+let flexState=0;
+let handState="open";
+let lastInput="-";
+let course="none";
+let voiceLog=[];
+let recognition=null;
+
+/* ===== MENU ===== */
+menuToggle.onclick=()=>menuPanel.classList.toggle("hidden");
+
+/* ===== CAMERA ===== */
+let stream=null;
+async function startCamera(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({
+    video:{facingMode:{ideal:cameraFacing.value}}, audio:false
+  });
+  video.srcObject=stream;
+}
+cameraFacing.onchange=startCamera;
+startCamera();
+
+/* ===== DRAW ===== */
+const ctx=overlay.getContext("2d");
+function draw(){
+  overlay.width=overlay.clientWidth;
+  overlay.height=overlay.clientHeight;
+  ctx.clearRect(0,0,overlay.width,overlay.height);
+
+  const W=overlay.width, H=overlay.height;
+  const L=Math.min(W,H)*0.7;
+  const cx=W/2, top=H/2-L/2;
+  const shoulderY=top+L/5;
+  const half=L/2, armLen=L*0.4, r=L*0.03;
+
+  ctx.lineWidth=4;
+  ctx.strokeStyle="rgba(255,255,255,.35)";
+  ctx.beginPath(); ctx.moveTo(cx,top); ctx.lineTo(cx,top+L); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx-half,shoulderY); ctx.lineTo(cx+half,shoulderY); ctx.stroke();
+
+  function arm(side){
+    const isRight=side==="right";
+    const sx=isRight?cx+half:cx-half;
+    const isAmp=ampSide.value===side;
+    ctx.strokeStyle=isAmp?"yellow":"white";
+    ctx.beginPath(); ctx.moveTo(sx,shoulderY); ctx.lineTo(sx,shoulderY+armLen); ctx.stroke();
+
+    const ey=shoulderY+armLen;
+    ctx.beginPath(); ctx.arc(sx,ey,r,0,Math.PI*2); ctx.stroke();
+
+    if(!isAmp) return;
+
+    const hy=ey-flexState*armLen*.8;
+    const openA=Math.PI/4;
+    const closeA=Math.PI/16;
+    const a=handState==="close"?closeA:openA;
+    const len=r*4;
+    const dir=isRight?-1:1;
+
+    ctx.strokeStyle="#7CFF7C";
+    ctx.beginPath();
+    ctx.moveTo(sx,hy);
+    ctx.lineTo(sx+Math.cos(-a)*len*dir,hy+Math.sin(a)*len);
+    ctx.moveTo(sx,hy);
+    ctx.lineTo(sx+Math.cos(a)*len*dir,hy+Math.sin(a)*len);
+    ctx.stroke();
+  }
+  arm("left"); arm("right");
+  requestAnimationFrame(draw);
+}
+draw();
+
+/* ===== INPUT STATE ===== */
+function activateBiceps(src){
+  flexState=1; handState="close"; lastInput=src;
+}
+function activateTriceps(src){
+  flexState=0; handState="open"; lastInput=src;
+}
+
+/* ===== COURSES ===== */
+btnBeginner.onclick=()=>{
+  stopVoice(); course="beginner"; flexState=0; handState="open";
+  coursePanel.classList.remove("hidden");
+  courseTitle.textContent="Beginner course";
+  courseText.innerHTML=`
+Sit on a chair and place the phone on the table.<br>
+Perform <b>slowly</b> while watching the screen.<br>
+Slow movement matches real myoelectric prosthesis sensor behavior.<br>
+It is even better if a medical professional palpates the marked
+<b>biceps</b> and <b>triceps</b>.
+`;
+  controlButtons.innerHTML=`
+<div class="checkbox"><input type="checkbox"> Sitting on a chair, phone on table</div>
+<div class="checkbox"><input type="checkbox"> I feel the biceps</div>
+<div class="checkbox"><input type="checkbox"> I feel the triceps</div>
+<div class="checkbox"><input type="checkbox"> Same points marked on both arms</div>`;
+  menuPanel.classList.add("hidden");
+};
+
+btnIntermediate.onclick=()=>{
+  course="intermediate";
+  coursePanel.classList.remove("hidden");
+  courseTitle.textContent="Intermediate course";
+  courseText.innerHTML=`Voice or buttons. Perform slowly.`;
+  controlButtons.innerHTML=`
+<button onclick="activateBiceps('manual 1')">1</button>
+<button onclick="activateTriceps('manual 2')">2</button>`;
+  startVoice();
+  menuPanel.classList.add("hidden");
+};
+
+/* ===== VOICE ===== */
+async function warmupMic(){
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({audio:true});
+    s.getTracks().forEach(t=>t.stop());
+    voiceLog.push("Mic warm-up: success");
+  }catch(e){ voiceLog.push("Mic warm-up error: "+e.name); }
+}
+
+function handleVoice(text){
+  const t=text.toLowerCase();
+  if(
+    t.includes("bicep")||
+    t.includes("biceps")||
+    t.includes("bycep")||
+    t.includes("one")
+  ){
+    activateBiceps("voice "+text);
+    return;
+  }
+  if(
+    t.includes("tricep")||
+    t.includes("triceps")||
+    t.includes("trycep")||
+    t.includes("two")
+  ){
+    activateTriceps("voice "+text);
+  }
+}
+
+function startVoice(){
+  stopVoice(); warmupMic();
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){ voiceLog.push("SpeechRecognition unsupported"); return; }
+  recognition=new SR();
+  recognition.lang="en-US";
+  recognition.onstart=()=>voiceLog.push("onstart");
+  recognition.onaudiostart=()=>voiceLog.push("onaudiostart");
+  recognition.onspeechstart=()=>voiceLog.push("onspeechstart");
+  recognition.onresult=e=>{
+    const r=e.results[e.results.length-1][0];
+    voiceLog.push(`heard: "${r.transcript}" conf=${r.confidence}`);
+    handleVoice(r.transcript);
+  };
+  recognition.onerror=e=>voiceLog.push("error: "+e.error);
+  recognition.onend=()=>{
+    voiceLog.push("onend");
+    if(course==="intermediate") recognition.start();
+  };
+  recognition.start();
+}
+
+function stopVoice(){
+  if(recognition){ recognition.stop(); recognition=null; }
+}
+
+/* ===== HUD ===== */
+btnDebug.onclick=()=>debugHud.classList.toggle("hidden");
+function copyHud(){ navigator.clipboard.writeText(debugText.textContent); }
+setInterval(()=>{
+  debugText.textContent=
+`HALLO v1.0-voice-tuned
+
+Device:
+ UA: ${navigator.userAgent}
+ SecureContext: ${isSecureContext}
+
+Camera:
+ Facing: ${cameraFacing.value}
+ Pseudo-wide: 0.75
+
+Program:
+ Course: ${course}
+ Amputation: ${ampSide.value}
+ Elbow: ${flexState?"flex":"extend"}
+ Hand: ${handState}
+
+Input:
+ LastInput: ${lastInput}
+
+Voice log:
+${voiceLog.join("\n")}`;
+},400);
+</script>
+</body>
+</html>
